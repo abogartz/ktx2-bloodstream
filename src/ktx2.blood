@@ -289,6 +289,20 @@ pub fn dfd_for(vk_format: u64) -> Vec<u8> fails { std.Malformed } {
     }
 }
 
+// KTX2 indexes level 0 first, but stores the smallest mip first on disk.
+priv fn level_layout(levels: Vec<Vec<u8>>, after_dfd: u64) -> (Vec<u64>, u64) {
+    let count = levels.len()
+    let offsets: Vec<u64> = Vec.filled(count, 0)
+    let cursor = after_dfd
+    for position in 0..count {
+        let i = count - 1 - position
+        cursor += (LEVEL_ALIGN - cursor % LEVEL_ALIGN) % LEVEL_ALIGN
+        offsets[i] = cursor
+        cursor += levels[i].len()
+    }
+    (offsets, cursor)
+}
+
 pub fn write_ktx2_levels(
         vk_format: u64, pixel_width: u64, pixel_height: u64, levels: Vec<Vec<u8>>) -> Vec<u8>
         fails { std.Malformed } {
@@ -299,22 +313,7 @@ pub fn write_ktx2_levels(
     let level_count = levels.len()
     let dfd_offset: u64 = HEADER_SIZE + level_count * LEVEL_SIZE
     let after_dfd = dfd_offset + dfd.len()
-    let data_offset = after_dfd + (LEVEL_ALIGN - (after_dfd % LEVEL_ALIGN)) % LEVEL_ALIGN
-    let offsets: Vec<u64> = Vec.with_capacity(level_count)
-    let cursor = loop (i: u64 = 0, at: u64 = data_offset) {
-        if i >= level_count {
-            break at
-        } else {
-            let len = levels[i].len()
-            offsets.push(at)
-            let next = at + len
-            if i + 1 < level_count {
-                continue(i + 1, next + (LEVEL_ALIGN - (next % LEVEL_ALIGN)) % LEVEL_ALIGN)
-            } else {
-                continue(i + 1, next)
-            }
-        }
-    }
+    let (offsets, cursor) = level_layout(levels, after_dfd)
     let b: Vec<u8> = Vec.with_capacity(cursor)
     for i in 0..12 {
         b.push(id_byte(i))
@@ -343,27 +342,14 @@ pub fn write_ktx2_levels(
     for i in 0..dfd.len() {
         b.push(dfd[i])
     }
-    loop (i: u64 = 0) {
-        if b.len() >= data_offset {
-            break
-        } else {
+    for position in 0..level_count {
+        let i = level_count - 1 - position
+        for p in b.len()..offsets[i] {
             b.push(0)
-            continue(i + 1)
         }
-    }
-    for i in 0..level_count {
         let level = levels[i]
         for k in 0..level.len() {
             b.push(level[k])
-        }
-        let next = if i + 1 < level_count { offsets[i + 1] } else { cursor }
-        loop (p: u64 = b.len()) {
-            if p >= next {
-                break
-            } else {
-                b.push(0)
-                continue(p + 1)
-            }
         }
     }
     b
@@ -402,22 +388,7 @@ pub fn write_ktx2_levels_into(
     let level_count = levels.len()
     let dfd_offset: u64 = HEADER_SIZE + level_count * LEVEL_SIZE
     let after_dfd = dfd_offset + dfd.len()
-    let data_offset = after_dfd + (LEVEL_ALIGN - (after_dfd % LEVEL_ALIGN)) % LEVEL_ALIGN
-    let offsets: Vec<u64> = Vec.with_capacity(level_count)
-    let cursor = loop (i: u64 = 0, at: u64 = data_offset) {
-        if i >= level_count {
-            break at
-        } else {
-            let len = levels[i].len()
-            offsets.push(at)
-            let next = at + len
-            if i + 1 < level_count {
-                continue(i + 1, next + (LEVEL_ALIGN - (next % LEVEL_ALIGN)) % LEVEL_ALIGN)
-            } else {
-                continue(i + 1, next)
-            }
-        }
-    }
+    let (offsets, cursor) = level_layout(levels, after_dfd)
     if out.len() < cursor {
         fail std.Malformed { at: 0 }
     }
@@ -448,13 +419,14 @@ pub fn write_ktx2_levels_into(
     for i in 0..dfd.len() {
         out[dfd_offset + i] = dfd[i]
     }
-    zero_range(mut out, after_dfd, data_offset)
-    for i in 0..level_count {
+    let previous_end = after_dfd
+    for position in 0..level_count {
+        let i = level_count - 1 - position
         let level = levels[i]
         let at = offsets[i]
+        zero_range(mut out, previous_end, at)
         let _ = std.slice.copy_bytes(mut out[at..at + level.len()], level)
-        let next = if i + 1 < level_count { offsets[i + 1] } else { cursor }
-        zero_range(mut out, at + level.len(), next)
+        previous_end = at + level.len()
     }
     cursor
 }
@@ -627,7 +599,8 @@ test "KTX2 level writer properties round-trip generated chains" {
                             } else {
                                 false
                             }
-                            continue(i + 1, valid && bounds && lv.byte_length == original.len()
+                            let ordered = i == 0 || lv.byte_offset + lv.byte_length == parsed[i - 1].byte_offset
+                            continue(i + 1, valid && bounds && ordered && lv.byte_length == original.len()
                                 && lv.uncompressed_byte_length == original.len()
                                 && lv.byte_offset % 16 == 0 && same)
                         }
@@ -641,11 +614,11 @@ test "KTX2 level writer properties round-trip generated chains" {
     }
 }
 
-test "direct level writer matches allocating writer and rejects short output" {
+test "direct level writer zeroes alignment padding and rejects short output" {
     let input: Vec<Vec<u8>> = Vec.new()
-    input.push(Vec.filled(16, 0x11))
-    input.push(Vec.filled(32, 0x22))
-    input.push(Vec.filled(16, 0x33))
+    // Synthetic lengths exercise inter-level padding as well as padding after the DFD.
+    input.push(Vec.filled(31, 0x11))
+    input.push(Vec.filled(13, 0x22))
     let expected = write_ktx2_levels(
         VK_BC3_UNORM_BLOCK, 256, 256, input)?
     let out: Vec<u8> = Vec.filled(expected.len(), 0xAA)
@@ -655,7 +628,7 @@ test "direct level writer matches allocating writer and rejects short output" {
     for i in 0..expected.len() {
         assert out[i] == expected[i]
     }
-    let short: Vec<u8> = Vec.filled(1, 0)
+    let short: Vec<u8> = Vec.filled(expected.len() - 1, 0xAA)
     let failed = try {
         let _ = write_ktx2_levels_into(
             VK_BC3_UNORM_BLOCK, 256, 256, input, mut short.view_of_mut())?
@@ -664,25 +637,37 @@ test "direct level writer matches allocating writer and rejects short output" {
         std.Malformed { .. } => true
     }
     assert failed
+    for i in 0..short.len() {
+        assert short[i] == 0xAA
+    }
 }
 
-test "write_ktx2_levels round-trips every mip level" {
+test "both writers store the smallest mip first and index the base level first" {
     let input: Vec<Vec<u8>> = Vec.new()
-    input.push(Vec.filled(16, 0x11))
+    input.push(Vec.filled(128, 0x11))
     input.push(Vec.filled(32, 0x22))
     input.push(Vec.filled(16, 0x33))
-    let f = write_ktx2_levels(VK_BC3_UNORM_BLOCK, 256, 256, input)?
+    let f = write_ktx2_levels(VK_BC3_UNORM_BLOCK, 16, 8, input)?
+    let out: Vec<u8> = Vec.filled(f.len(), 0xAA)
+    let written = write_ktx2_levels_into(VK_BC3_UNORM_BLOCK, 16, 8, input, mut out.view_of_mut())?
+    assert written == f.len()
+    for i in 0..written {
+        assert out[i] == f[i]
+    }
     let h = parse_header(f)?
     assert h.level_count == 3
     assert h.dfd_byte_offset == HEADER_SIZE + 3 * LEVEL_SIZE
     let levels = parse_levels(f, h)?
     assert levels.len() == 3
-    assert levels[0].byte_offset % 16 == 0
-    assert levels[1].byte_offset == levels[0].byte_offset + 16
-    assert levels[2].byte_offset == levels[1].byte_offset + 32
-    assert levels[0].byte_length == 16 && levels[1].byte_length == 32 && levels[2].byte_length == 16
-    assert f[levels[0].byte_offset] == 0x11
-    assert f[levels[1].byte_offset] == 0x22
-    assert f[levels[2].byte_offset] == 0x33
-    assert f.len() == levels[2].byte_offset + 16
+    assert levels[2].byte_offset == 224
+    assert levels[1].byte_offset == levels[2].byte_offset + 16
+    assert levels[0].byte_offset == levels[1].byte_offset + 32
+    for i in 0..3 {
+        assert levels[i].byte_offset % 16 == 0
+        assert levels[i].byte_length == input[i].len()
+        for j in 0..input[i].len() {
+            assert f[levels[i].byte_offset + j] == input[i][j]
+        }
+    }
+    assert f.len() == levels[0].byte_offset + 128
 }
