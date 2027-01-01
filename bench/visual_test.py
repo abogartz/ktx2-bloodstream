@@ -123,6 +123,31 @@ def compare_case(name, output_dir):
     return True
 
 
+def check_mip_exports(output_dir):
+    base = ROOT / "testdata" / "test_uastc.ktx2"
+    overlay = ROOT / "testdata" / "mip_overlay.ktx2"
+    for mode, options in (("ordinary", []), ("keyed", ["0x8080FF", "8"])):
+        for level, size, count, length in (
+            ("all", 256, 9, 65536),
+            ("0", 256, 1, 65536),
+            ("1", 128, 1, 16384),
+            ("8", 1, 1, 16),
+        ):
+            path = output_dir / f"{mode}_mip_{level}.ktx2"
+            run_tool([ROOT / "ktx2copy", base, overlay, path, level, *options])
+            data = path.read_bytes()
+            width, height = struct.unpack_from("<II", data, 20)
+            levels = struct.unpack_from("<I", data, 40)[0]
+            offset, byte_length = struct.unpack_from("<QQ", data, 80)
+            actual = (width, height, levels, byte_length)
+            expected = (size, size, count, length)
+            if actual != expected:
+                raise ValueError(f"{path}: expected (width, height, levels, bytes) {expected}, got {actual}")
+            if offset + byte_length > len(data):
+                raise ValueError(f"{path}: first mip extends past the end of the file")
+        print(f"PASS {mode} mip exports: full chain and levels 0, 1, 8")
+
+
 def main():
     for tool in ("ktx2copy", "ktx2png"):
         if not (ROOT / tool).is_file():
@@ -134,7 +159,8 @@ def main():
     try:
         for name in CASES:
             passed = compare_case(name, output_dir) and passed
-    except (OSError, ValueError, RuntimeError, zlib.error) as error:
+        check_mip_exports(output_dir)
+    except (OSError, ValueError, RuntimeError, struct.error, zlib.error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     return 0 if passed else 1

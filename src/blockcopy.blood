@@ -429,12 +429,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             } else if full_chain {
                 let levels = compose_bc3_levels(base_ktx, over_ktx)?
                 ktx2info.write_ktx2_levels(ktx2info.VK_BC3_UNORM_BLOCK, bh.pixel_width, bh.pixel_height, levels)?
-            } else if keyed {
-                let blocks = compose_bc3_keyed(base_ktx, over_ktx, level, key, tolerance)?
-                ktx2info.write_ktx2(ktx2info.VK_BC3_UNORM_BLOCK, bh.pixel_width, bh.pixel_height, blocks.view_of())?
             } else {
-                let blocks = compose_bc3(base_ktx, over_ktx, level)?
-                ktx2info.write_ktx2(ktx2info.VK_BC3_UNORM_BLOCK, bh.pixel_width, bh.pixel_height, blocks.view_of())?
+                let blocks = if keyed {
+                    compose_bc3_keyed(base_ktx, over_ktx, level, key, tolerance)?
+                } else {
+                    compose_bc3(base_ktx, over_ktx, level)?
+                }
+                let width = ktx2tc.level_width(bh, level)
+                let height = ktx2tc.level_height(bh, level)
+                ktx2info.write_ktx2(ktx2info.VK_BC3_UNORM_BLOCK, width, height, blocks.view_of())?
             }
             let t2 = std.sys.Clock.now()
             std.sys.Fs.write(args[2], out)?

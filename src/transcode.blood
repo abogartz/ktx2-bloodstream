@@ -6,12 +6,12 @@ pub const FMT_BC7: u32 = 6
 pub const FMT_ASTC_4X4: u32 = 10
 pub const FMT_RGBA32: u32 = 13
 
-priv fn level_width(header: ktx2info.Header, level: u32) -> u64 {
+pub fn level_width(header: ktx2info.Header, level: u32) -> u64 {
     let w = header.pixel_width >> level.to_u64()
     if w == 0 { 1 } else { w }
 }
 
-priv fn level_height(header: ktx2info.Header, level: u32) -> u64 {
+pub fn level_height(header: ktx2info.Header, level: u32) -> u64 {
     let h = header.pixel_height >> level.to_u64()
     if h == 0 { 1 } else { h }
 }
